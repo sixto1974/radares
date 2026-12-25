@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#10233f">
+<link rel="icon" href="icono-192.png">
 <title>Avisador de radares</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
@@ -18,6 +21,7 @@ body.alerta{background:#d5202a}
 </head>
 <body>
 <div id="panel"><div id="vel">0</div><div><div id="estado">Pulsa Empezar</div><small id="datos"></small></div></div>
+<button id="instalar" hidden style="flex:none;margin:0 10px 8px">Instalar en el móvil</button>
 <div id="mapa"></div>
 <div id="botones"><button id="empezar">Empezar</button><button id="marcar">Radar aquí</button><button id="borrar">Borrar último</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -135,6 +139,11 @@ async function cargarFijos() {
   }
 }
 cargarFijos();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+let oferta;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); oferta = e; $('instalar').hidden = false; });
+$('instalar').onclick = () => { oferta.prompt(); $('instalar').hidden = true; };
 </script>
 </body>
 </html>
