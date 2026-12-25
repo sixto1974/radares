@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Avisador de radares</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+body{margin:0;height:100dvh;display:flex;flex-direction:column;font-family:system-ui,sans-serif;background:#10233f;color:#fff}
+#panel{display:flex;align-items:center;gap:16px;padding:10px 16px}
+#vel{font-size:56px;font-weight:800;min-width:2.2em;text-align:center;background:#fff;color:#111;border:8px solid #d5202a;border-radius:50%;aspect-ratio:1;display:grid;place-content:center}
+#estado{font-size:20px}
+#mapa{flex:1}
+#botones{display:flex;gap:8px;padding:10px}
+button{flex:1;padding:18px;font-size:18px;font-weight:700;border:0;border-radius:10px;background:#ffd23f;color:#111}
+body.alerta{background:#d5202a}
+</style>
+</head>
+<body>
+<div id="panel"><div id="vel">0</div><div id="estado">Pulsa Empezar</div></div>
+<div id="mapa"></div>
+<div id="botones"><button id="empezar">Empezar</button><button id="marcar">Radar aquí</button><button id="borrar">Borrar último</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const mapa = L.map('mapa').setView([40.4, -3.7], 6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution:'© OpenStreetMap'}).addTo(mapa);
+let radares = [];
+try { radares = JSON.parse(localStorage.getItem('radares')) || []; } catch (e) {}
+const capa = L.layerGroup().addTo(mapa);
+let yo, marca, audio, seguimiento;
+
+function guardar() {
+  try { localStorage.setItem('radares', JSON.stringify(radares)); } catch (e) {}
+  capa.clearLayers();
+  radares.forEach(r => L.circleMarker([r.lat, r.lon], {color:'#d5202a', radius:10, fillOpacity:.8}).addTo(capa));
+}
+
+function pitar() {
+  if (!audio) return;
+  [0, .3, .6].forEach(t => {
+    const o = audio.createOscillator();
+    o.frequency.value = 1000;
+    o.connect(audio.destination);
+    o.start(audio.currentTime + t);
+    o.stop(audio.currentTime + t + .18);
+  });
+  if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+}
+
+async function pantallaEncendida() {
+  try { await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (seguimiento !== undefined && document.visibilityState === 'visible') pantallaEncendida();
+});
+
+function posicion(p) {
+  const aqui = L.latLng(p.coords.latitude, p.coords.longitude);
+  if (!marca) { marca = L.circleMarker(aqui, {radius:9, fillOpacity:1}).addTo(mapa); mapa.setView(aqui, 16); }
+  else { marca.setLatLng(aqui); mapa.panTo(aqui); }
+  yo = aqui;
+  $('vel').textContent = p.coords.speed == null ? '–' : Math.round(p.coords.speed * 3.6);
+  let cerca = null;
+  radares.forEach(r => {
+    const d = aqui.distanceTo([r.lat, r.lon]);
+    const acercando = r.antes !== undefined && d < r.antes;
+    if (d < 500 && acercando && !r.avisado) { r.avisado = true; pitar(); }
+    if (d > 600) r.avisado = false;
+    r.antes = d;
+    if (r.avisado && d < 500 && (cerca === null || d < cerca)) cerca = d;
+  });
+  document.body.classList.toggle('alerta', cerca !== null);
+  $('estado').textContent = cerca === null ? 'Sin radares cerca' : 'Radar a ' + Math.round(cerca) + ' m';
+}
+
+$('empezar').onclick = () => {
+  audio = audio || new AudioContext();
+  pitar();
+  pantallaEncendida();
+  if (seguimiento !== undefined) return;
+  $('estado').textContent = 'Buscando GPS…';
+  seguimiento = navigator.geolocation.watchPosition(posicion,
+    () => $('estado').textContent = 'Sin GPS: activa la ubicación y da permiso',
+    {enableHighAccuracy:true});
+};
+$('marcar').onclick = () => {
+  if (!yo) { $('estado').textContent = 'Primero pulsa Empezar y espera al GPS'; return; }
+  radares.push({lat: yo.lat, lon: yo.lng});
+  guardar();
+};
+$('borrar').onclick = () => { radares.pop(); guardar(); };
+guardar();
+</script>
+</body>
+</html>
