@@ -17,23 +17,25 @@ body.alerta{background:#d5202a}
 </style>
 </head>
 <body>
-<div id="panel"><div id="vel">0</div><div id="estado">Pulsa Empezar</div></div>
+<div id="panel"><div id="vel">0</div><div><div id="estado">Pulsa Empezar</div><small id="datos"></small></div></div>
 <div id="mapa"></div>
 <div id="botones"><button id="empezar">Empezar</button><button id="marcar">Radar aquí</button><button id="borrar">Borrar último</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const mapa = L.map('mapa').setView([40.4, -3.7], 6);
+const mapa = L.map('mapa', {preferCanvas:true}).setView([40.4, -3.7], 6);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution:'© OpenStreetMap'}).addTo(mapa);
 let radares = [];
 try { radares = JSON.parse(localStorage.getItem('radares')) || []; } catch (e) {}
 const capa = L.layerGroup().addTo(mapa);
 let yo, marca, audio, seguimiento;
+let fijos = [];
+try { fijos = JSON.parse(localStorage.getItem('fijos')) || []; } catch (e) {}
 
 function guardar() {
   try { localStorage.setItem('radares', JSON.stringify(radares)); } catch (e) {}
   capa.clearLayers();
-  radares.forEach(r => L.circleMarker([r.lat, r.lon], {color:'#d5202a', radius:10, fillOpacity:.8}).addTo(capa));
+  [...fijos, ...radares].forEach(r => L.circleMarker([r.lat, r.lon], {color:'#d5202a', radius:7, fillOpacity:.8}).addTo(capa));
 }
 
 function pitar() {
@@ -62,7 +64,7 @@ function posicion(p) {
   yo = aqui;
   $('vel').textContent = p.coords.speed == null ? '–' : Math.round(p.coords.speed * 3.6);
   let cerca = null;
-  radares.forEach(r => {
+  [...fijos, ...radares].forEach(r => {
     const d = aqui.distanceTo([r.lat, r.lon]);
     const acercando = r.antes !== undefined && d < r.antes;
     if (d < 500 && acercando && !r.avisado) { r.avisado = true; pitar(); }
@@ -91,6 +93,23 @@ $('marcar').onclick = () => {
 };
 $('borrar').onclick = () => { radares.pop(); guardar(); };
 guardar();
+
+async function cargarFijos() {
+  $('datos').textContent = 'Descargando radares…';
+  const q = '[out:json][timeout:90];area["ISO3166-1"="ES"][admin_level=2];node(area)[highway=speed_camera];out;';
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {method:'POST', body:new URLSearchParams({data:q})});
+    const nuevos = (await res.json()).elements.map(n => ({lat:n.lat, lon:n.lon}));
+    if (!nuevos.length) throw new Error();
+    fijos = nuevos;
+    try { localStorage.setItem('fijos', JSON.stringify(fijos)); } catch (e) {}
+    guardar();
+    $('datos').textContent = fijos.length + ' radares fijos cargados';
+  } catch (e) {
+    $('datos').textContent = fijos.length ? fijos.length + ' radares guardados (sin actualizar)' : 'No se han podido descargar: cierra y vuelve a abrir';
+  }
+}
+cargarFijos();
 </script>
 </body>
 </html>
