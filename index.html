@@ -29,7 +29,13 @@ let radares = [];
 try { radares = JSON.parse(localStorage.getItem('radares')) || []; } catch (e) {}
 const capa = L.layerGroup().addTo(mapa);
 let yo, marca, audio, seguimiento;
-let fijos = [];
+let fijos = [], rumbo = null, previo = null;
+// Rumbo en grados (0 = norte) de A a B
+function grados(a, b) {
+  return (Math.atan2((b.lon - a.lon) * Math.cos(a.lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI + 360) % 360;
+}
+// Sin dato de sentido, avisa siempre
+const miSentido = r => r.c == null || rumbo === null || Math.abs((r.c - rumbo + 540) % 360 - 180) < 60;
 try { fijos = JSON.parse(localStorage.getItem('fijos')) || []; } catch (e) {}
 
 function guardar() {
@@ -62,12 +68,16 @@ function posicion(p) {
   if (!marca) { marca = L.circleMarker(aqui, {radius:9, fillOpacity:1}).addTo(mapa); mapa.setView(aqui, 16); }
   else { marca.setLatLng(aqui); mapa.panTo(aqui); }
   yo = aqui;
+  const actual = {lat: aqui.lat, lon: aqui.lng};
+  if (p.coords.speed > 2 && p.coords.heading != null && !isNaN(p.coords.heading)) rumbo = p.coords.heading;
+  else if (previo && aqui.distanceTo([previo.lat, previo.lon]) > 15) rumbo = grados(previo, actual);
+  if (!previo || aqui.distanceTo([previo.lat, previo.lon]) > 15) previo = actual;
   $('vel').textContent = p.coords.speed == null ? '–' : Math.round(p.coords.speed * 3.6);
   let cerca = null;
   [...fijos, ...radares].forEach(r => {
     const d = aqui.distanceTo([r.lat, r.lon]);
     const acercando = r.antes !== undefined && d < r.antes;
-    if (d < 500 && acercando && !r.avisado) { r.avisado = true; pitar(); }
+    if (d < 500 && acercando && !r.avisado && miSentido(r)) { r.avisado = true; pitar(); }
     if (d > 600) r.avisado = false;
     r.antes = d;
     if (r.avisado && d < 500 && (cerca === null || d < cerca)) cerca = d;
@@ -88,18 +98,33 @@ $('empezar').onclick = () => {
 };
 $('marcar').onclick = () => {
   if (!yo) { $('estado').textContent = 'Primero pulsa Empezar y espera al GPS'; return; }
-  radares.push({lat: yo.lat, lon: yo.lng});
+  radares.push({lat: yo.lat, lon: yo.lng, c: rumbo});
   guardar();
 };
 $('borrar').onclick = () => { radares.pop(); guardar(); };
 guardar();
 
+// Sentido controlado, según la carretera que pasa por el radar
+function sentido(n, vias) {
+  const suyas = vias.filter(v => v.nodes.includes(n.id));
+  if (suyas.length !== 1) return null;
+  const v = suyas[0], t = v.tags || {}, d = (n.tags || {}).direction;
+  let dir = d === 'forward' ? 1 : d === 'backward' ? -1 : 0;
+  if (!dir) dir = t.oneway === '-1' ? -1 : (t.oneway === 'yes' || t.highway === 'motorway') ? 1 : 0;
+  if (!dir) return null;
+  const i = v.nodes.indexOf(n.id);
+  const c = grados(v.geometry[Math.max(i - 1, 0)], v.geometry[Math.min(i + 1, v.geometry.length - 1)]);
+  return dir === 1 ? c : (c + 180) % 360;
+}
+
 async function cargarFijos() {
   $('datos').textContent = 'Descargando radares…';
-  const q = '[out:json][timeout:90];area["ISO3166-1"="ES"][admin_level=2];node(area)[highway=speed_camera];out;';
+  const q = '[out:json][timeout:90];area["ISO3166-1"="ES"][admin_level=2];node(area)[highway=speed_camera]->.c;.c out;way(bn.c)[highway];out body geom;';
   try {
     const res = await fetch('https://overpass-api.de/api/interpreter', {method:'POST', body:new URLSearchParams({data:q})});
-    const nuevos = (await res.json()).elements.map(n => ({lat:n.lat, lon:n.lon}));
+    const datos = (await res.json()).elements;
+    const vias = datos.filter(e => e.type === 'way');
+    const nuevos = datos.filter(e => e.type === 'node').map(n => ({lat:n.lat, lon:n.lon, c:sentido(n, vias)}));
     if (!nuevos.length) throw new Error();
     fijos = nuevos;
     try { localStorage.setItem('fijos', JSON.stringify(fijos)); } catch (e) {}
