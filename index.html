@@ -17,10 +17,13 @@ body{margin:0;height:100dvh;display:flex;flex-direction:column;font-family:syste
 #botones{display:flex;gap:8px;padding:10px}
 button{flex:1;padding:18px;font-size:18px;font-weight:700;border:0;border-radius:10px;background:#ffd23f;color:#111}
 body.alerta{background:#d5202a}
+#vel{border-color:#10233f}
+#limite{margin-left:auto;flex:none;width:64px;height:64px;border-radius:50%;background:#fff;color:#111;border:8px solid #d5202a;display:grid;place-content:center;font-size:26px;font-weight:800}
+#limite[hidden]{display:none}
 </style>
 </head>
 <body>
-<div id="panel"><div id="vel">0</div><div><div id="estado">Pulsa Empezar</div><small id="datos"></small></div></div>
+<div id="panel"><div id="vel">0</div><div><div id="estado">Pulsa Empezar</div><small id="datos"></small></div><div id="limite" hidden></div></div>
 <button id="instalar" hidden style="flex:none;margin:0 10px 8px">Instalar en el móvil</button>
 <div id="mapa"></div>
 <div id="botones"><button id="empezar">Empezar</button><button id="marcar">Radar aquí</button><button id="borrar">Borrar último</button></div>
@@ -46,6 +49,14 @@ function guardar() {
   try { localStorage.setItem('radares', JSON.stringify(radares)); } catch (e) {}
   capa.clearLayers();
   [...fijos, ...radares].forEach(r => L.circleMarker([r.lat, r.lon], {color:'#d5202a', radius:7, fillOpacity:.8}).addTo(capa));
+}
+
+function decir(texto) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(texto);
+  u.lang = 'es-ES';
+  speechSynthesis.speak(u);
 }
 
 function pitar() {
@@ -77,22 +88,28 @@ function posicion(p) {
   else if (previo && aqui.distanceTo([previo.lat, previo.lon]) > 15) rumbo = grados(previo, actual);
   if (!previo || aqui.distanceTo([previo.lat, previo.lon]) > 15) previo = actual;
   $('vel').textContent = p.coords.speed == null ? '–' : Math.round(p.coords.speed * 3.6);
-  let cerca = null;
+  let cerca = null, radar = null;
   [...fijos, ...radares].forEach(r => {
     const d = aqui.distanceTo([r.lat, r.lon]);
     const acercando = r.antes !== undefined && d < r.antes;
-    if (d < 500 && acercando && !r.avisado && miSentido(r)) { r.avisado = true; pitar(); }
+    if (d < 500 && acercando && !r.avisado && miSentido(r)) { r.avisado = true; pitar();
+      const tipo = r.t === 'tramo' ? 'radar de tramo' : r.t === 'fijo' ? 'radar fijo' : 'radar marcado';
+      const dist = Math.max(50, Math.round(d / 50) * 50);
+      setTimeout(() => decir('Atención, ' + tipo + ' a ' + dist + ' metros.' + (r.v ? ' Límite ' + r.v + '.' : '')), 900); }
     if (d > 600) r.avisado = false;
     r.antes = d;
-    if (r.avisado && d < 500 && (cerca === null || d < cerca)) cerca = d;
+    if (r.avisado && d < 500 && (cerca === null || d < cerca)) { cerca = d; radar = r; }
   });
   document.body.classList.toggle('alerta', cerca !== null);
-  $('estado').textContent = cerca === null ? 'Sin radares cerca' : 'Radar a ' + Math.round(cerca) + ' m';
+  $('estado').textContent = cerca === null ? 'Sin radares cerca' : (radar.t === 'tramo' ? 'Tramo a ' : 'Radar a ') + Math.round(cerca) + ' m';
+  $('limite').hidden = !(radar && radar.v);
+  $('limite').textContent = radar && radar.v || '';
 }
 
 $('empezar').onclick = () => {
   audio = audio || new AudioContext();
   pitar();
+  setTimeout(() => decir('Avisos activados'), 900);
   pantallaEncendida();
   if (seguimiento !== undefined) return;
   $('estado').textContent = 'Buscando GPS…';
@@ -121,19 +138,47 @@ function sentido(n, vias) {
   return dir === 1 ? c : (c + 180) % 360;
 }
 
+// Límite: el del radar o el tramo y, si falta, el de la carretera
+function limite(tags, id, vias) {
+  const v = vias.find(w => w.nodes.includes(id) && w.tags && w.tags.maxspeed);
+  const n = parseInt((tags && tags.maxspeed) || (v && v.tags.maxspeed), 10);
+  return n > 0 ? n : null;
+}
+
+function preparar(datos) {
+  const vias = datos.filter(e => e.type === 'way');
+  const nodos = new Map();
+  datos.filter(e => e.type === 'node').forEach(n => nodos.set(n.id, Object.assign(nodos.get(n.id) || {}, n)));
+  const tramos = [];
+  datos.filter(e => e.type === 'relation').forEach(rel => {
+    const de = rel.members.find(m => m.role === 'from' && m.type === 'node');
+    const a = rel.members.find(m => m.role === 'to' && m.type === 'node');
+    const n = de && nodos.get(de.ref);
+    if (!n) return;
+    const fin = a && nodos.get(a.ref);
+    const c = sentido(n, vias) ?? (fin ? grados(n, fin) : null);
+    tramos.push({lat:n.lat, lon:n.lon, c, t:'tramo', v:limite(rel.tags, n.id, vias)});
+  });
+  const fijos = [...nodos.values()]
+    .filter(n => n.tags && n.tags.highway === 'speed_camera')
+    .map(n => ({lat:n.lat, lon:n.lon, c:sentido(n, vias), t:'fijo', v:limite(n.tags, n.id, vias)}))
+    .filter(f => !tramos.some(t => L.latLng(t.lat, t.lon).distanceTo([f.lat, f.lon]) < 100));
+  return [...tramos, ...fijos];
+}
+
 async function cargarFijos() {
   $('datos').textContent = 'Descargando radares…';
-  const q = '[out:json][timeout:90];area["ISO3166-1"="ES"][admin_level=2];node(area)[highway=speed_camera]->.c;.c out;way(bn.c)[highway];out body geom;';
+  const q = '[out:json][timeout:120];area["ISO3166-1"="ES"][admin_level=2]->.a;node(area.a)[highway=speed_camera]->.c;rel(area.a)[type=enforcement][enforcement=average_speed]->.t;.c out;.t out body;node(r.t)->.m;.m out;(way(bn.c)[highway];way(bn.m)[highway];);out body geom;';
   try {
     const res = await fetch('https://overpass-api.de/api/interpreter', {method:'POST', body:new URLSearchParams({data:q})});
     const datos = (await res.json()).elements;
     const vias = datos.filter(e => e.type === 'way');
-    const nuevos = datos.filter(e => e.type === 'node').map(n => ({lat:n.lat, lon:n.lon, c:sentido(n, vias)}));
+    const nuevos = preparar(datos);
     if (!nuevos.length) throw new Error();
     fijos = nuevos;
     try { localStorage.setItem('fijos', JSON.stringify(fijos)); } catch (e) {}
     guardar();
-    $('datos').textContent = fijos.length + ' radares fijos cargados';
+    $('datos').textContent = fijos.length + ' radares cargados (' + fijos.filter(f => f.t === 'tramo').length + ' de tramo)';
   } catch (e) {
     $('datos').textContent = fijos.length ? fijos.length + ' radares guardados (sin actualizar)' : 'No se han podido descargar: cierra y vuelve a abrir';
   }
